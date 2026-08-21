@@ -1,0 +1,49 @@
+# Databricks Asset Bundle (bonus: "deploy with DABs instead of clicking through the UI").
+#
+# Usage:
+#   databricks bundle deploy -t dev
+#   databricks bundle run -t dev bls_ingestion_job     # lands raw data
+#   databricks bundle run -t dev rearc_pipeline         # runs the Declarative Pipeline
+#
+# Before deploying: fill in RDQ_CONTACT_NAME / RDQ_CONTACT_EMAIL for the BLS
+# User-Agent (see ingestion/common.py), and set `host` for your workspace
+# below or via `databricks configure`.
+
+bundle:
+  name: rearc-data-quest-databricks
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog to use/create.
+    default: rearc_dev_001
+  bronze_schema:
+    description: Schema for Bronze tables.
+    default: bronze
+  silver_schema:
+    description: Schema for Silver tables.
+    default: silver
+  gold_schema:
+    description: Schema for Gold tables.
+    default: gold
+  volume_schema:
+    description: Schema holding the raw-file Volume.
+    default: volumes
+  volume_name:
+    description: Volume name for raw landed files.
+    default: bls_gov
+  contact_email:
+    description: Your real contact email, sent in the BLS User-Agent header per bls.gov/bls/pss.htm.
+    default: your.email@example.com
+  contact_name:
+    description: Your name, sent in the BLS User-Agent header.
+    default: Your Name
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://<your-workspace-host>.cloud.databricks.com
