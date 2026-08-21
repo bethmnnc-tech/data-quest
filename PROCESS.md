@@ -69,18 +69,19 @@ source — it's already landed and ready.
 
 **SQL is the primary implementation for all three Gold questions; PySpark is
 the documented alternate — and both actually run.** Rather than write the
-PySpark version once as a comment or a dead code path, I wired
+PySpark version once as a comment or dead code, I wired
 `03_gold_pyspark_alt.py`'s three tables into the pipeline as real
 `*_pyspark_alt` tables, and added `04_gold_verification.py`, which diffs each
 primary table against its alternate (`exceptAll` both directions) and fails
-the pipeline if they ever disagree. That was a deliberate choice: "I can
-write it two ways" is a much weaker claim than "I can write it two ways and
-prove they agree." I chose SQL as primary because all three questions are
-fundamentally set-based (`GROUP BY`, a window function, a `LEFT JOIN`) and
-read more directly as SQL; PySpark earns its keep upstream, in Bronze/Silver,
-where I need real imperative control — retry/backoff loops against two flaky
-external sources, a per-file table factory for the lookup files, and
-defensive column-name matching for the population API.
+the pipeline if they ever disagree. The verification tables were honestly the
+most satisfying part — watching two completely different implementations land
+on identical results is just... nice. I went with SQL as primary because all
+three questions are basically set operations (`GROUP BY`, a window function, a
+`LEFT JOIN`) that read way more naturally as SQL; PySpark earns its keep
+upstream in Bronze/Silver, where I actually need imperative control —
+retry/backoff loops against two flaky external sources, a per-file table
+factory for the lookup files, and defensive column-name matching for the
+population API.
 
 **Q2's "quarters" excludes `Q05`.** Per `pr.txt` (BLS's own documentation for
 this survey, landed as `bronze_bls_pr_txt` and quoted directly here): "period
@@ -123,110 +124,77 @@ push on them:
   explicit-schema-plus-expectation treatment there too, and consider
   `mergeSchema`/schema evolution settings if BLS's own format changed
   intentionally.
-- **Data volume.** Everything here fits comfortably in memory, which let me
-  use full-recompute materialized views for Silver/Gold and get away with
-  `dropDuplicates` as a batch operation. At real client volume I'd move
-  Silver to `dlt.read_stream` with `dropDuplicatesWithinWatermark` or an
-  `APPLY CHANGES INTO` target, and think harder about partitioning Gold by a
-  natural key (year, sector) rather than materializing the whole thing every
-  run.
+- **Data volume.** Everything here fits comfortably in memory, so I went with
+  full-recompute materialized views for Silver/Gold and just used
+  `dropDuplicates` as a batch operation. At real client scale I'd move Silver
+  to `dlt.read_stream` with `dropDuplicatesWithinWatermark` or an `APPLY
+  CHANGES INTO` target, and think harder about partitioning Gold by a natural
+  key (year, sector) rather than recomputing the whole thing every run.
 - **Cost.** The ingestion job spins up a fresh single-node cluster; for a
-  daily few-MB pull that's needless — I'd move it to a serverless job/task
-  or a shared small cluster pool. The pipeline itself is small enough that
-  its default cluster sizing is already reasonable, but I'd watch the
-  DBU cost of the (currently daily) schedule once real usage patterns are
-  known and probably relax it — BLS updates a survey like this quarterly,
-  not daily.
+  daily few-MB pull that's pretty wasteful — I'd move it to serverless or a
+  shared small cluster pool. The pipeline itself is small enough that its
+  default cluster sizing is fine, but I'd definitely watch the DBU cost of
+  the (currently daily) schedule once we know real usage patterns and probably
+  relax it — BLS updates this survey quarterly, not daily.
 - **Access control.** Bronze/Silver/Gold are three separate schemas (not one
   schema with prefixed table names) specifically so this could be a clean
   schema-level grant — `resources/grants_readonly_analyst.sql` grants an
   analyst group `SELECT` on the entire `gold` schema in one statement, which
-  automatically covers any Gold table added later without a per-table grant.
-  For a real rollout I'd still want: actual identity federation (SCIM-synced
+  automatically covers any Gold table added later. Pretty standard stuff. For
+  a real rollout I'd still want: actual identity federation (SCIM-synced
   groups, not a hand-typed group name), grants applied through Terraform/DABs
-  rather than a one-off SQL script so they're auditable and reviewable, and a
-  real decision about whether Bronze/Silver need row- or column-level
-  restrictions (this dataset is public BLS data, so it doesn't — a real
-  client dataset often would).
+  rather than a one-off SQL script, and a real decision about whether
+  Bronze/Silver need row- or column-level restrictions (this dataset is public
+  BLS data, so it doesn't — a real client dataset often would).
 - **Monitoring.** Right now, "did it work" means opening the pipeline UI and
-  reading the DQ metrics/expectations panel. I'd add: alerting on pipeline
-  failure and on any `EXPECT ... ON VIOLATION FAIL UPDATE` firing (not just
-  logging it), a dashboard tracking expectation pass rates over time (a
-  slow drift in `has_value` failures is a signal worth seeing before it's a
-  crisis), and probably a dead-letter table for rows the expectations drop,
-  so "we're silently discarding 2% of rows" is visible instead of invisible.
-- **The manifest table is at-least-once, not exactly-once.** If the
-  ingestion job dies after downloading a file but before the manifest MERGE
-  commits, the next run will just re-download that one file — harmless here,
-  but worth being explicit that the manifest is a "did we already see this"
-  cache, not a transactional guarantee tying the file write and the metadata
-  update together.
+  checking the DQ panel. I'd add alerting on pipeline failure and on any
+  `EXPECT ... ON VIOLATION FAIL UPDATE` firing (not just logging it), a
+  dashboard tracking expectation pass rates over time (a slow drift in
+  `has_value` failures is worth catching early), and probably a dead-letter
+  table for dropped rows so we'd know if we're silently discarding stuff.
+- **The manifest table is at-least-once, not exactly-once.** If the job dies
+  after downloading a file but before the manifest MERGE commits, the next
+  run re-downloads that file — harmless here, just worth calling out.
 
 ## Retrospective
 
-The genuinely hardest part wasn't the Spark logic — it was pinning down BLS's
-*actual* file formats without being able to treat any of it as self-evident.
+The hardest part honestly wasn't the Spark logic — it was figuring out BLS's
+*actual* file formats without being able to treat any of it as obvious.
 `pr.series` looks like it should have a `series_title` column (most BLS
-surveys do); this one doesn't — it only has numeric codes
-(`sector_code`, `class_code`, `measure_code`, `duration_code`), so the
-"human-readable label" the quest asks for doesn't exist anywhere in the data
-until you build it, by joining `pr.series` against the mapping files.
-`pr.txt` — BLS's own field dictionary for this survey, landed as
-`bronze_bls_pr_txt` — is what actually settles this: Section 6/7 confirms
-`pr.class`, `pr.duration`, `pr.measure`, and `pr.sector` are each a
+surveys do); this one doesn't — just numeric codes (`sector_code`,
+`class_code`, `measure_code`, `duration_code`), so the "human-readable label"
+the quest asks for doesn't exist anywhere in the raw data until you build it
+by joining `pr.series` against the mapping files. `pr.txt` — BLS's own field
+dictionary for this survey — is what actually settles this: Section 6/7
+confirms `pr.class`, `pr.duration`, `pr.measure`, and `pr.sector` are each a
 `*_code -> *_text` mapping file, and that `duration_code` distinguishes
 percent-changes from indexes while `class_code` identifies the employee
-group — both of which matter for reading a `value` correctly, not just
+group. Both of those matter for reading a `value` correctly, not just
 cosmetic detail, which is why the label ended up joining four lookup tables
-(sector, measure, duration, class), not two. I initially built the label from
-just sector + measure, pulling the schema from the live files' header rows;
-going back to `pr.txt` directly is what surfaced the gap. That's the same
-"read the provider's own documentation instead of assuming a raw file is
-self-explanatory" habit the quest calls out — it's easy to *say* you did
-that, the actual test is whether the second pass over the docs still changes
-your code.
+(sector, measure, duration, class), not two. I initially built it from just
+sector + measure, pulling the schema from the live files' header rows; going
+back to `pr.txt` directly is what surfaced the gap. That's the "read the
+provider's own documentation instead of assuming stuff" habit the quest calls
+out — it's easy to *say* you did that, but the test is whether the second
+pass over the docs still changes your code.
 
 A close second: `measure_code` values like `"01"` are meaningful zero-padded
-strings, not the integer `1`. Turning on naive schema inference on the lookup
-files would have silently mangled that and broken the label join in a way
-that wouldn't throw an error — it would just silently produce `NULL` labels
-for measures `01`–`09`. That's the kind of bug that's obvious once you know
-to look for it and invisible otherwise, which is why Bronze here explicitly
-avoids `cloudFiles.inferColumnTypes` rather than reaching for it as the
-default.
+strings, not the integer `1`. Took me an embarrassingly long time to realize
+turning on naive schema inference on the lookup files would silently mangle
+that and break the label join — wouldn't even throw an error, just quietly
+produce `NULL` labels for measures `01`–`09`. That's the kind of bug that's
+obvious once you know to look for it and invisible otherwise, which is why
+Bronze explicitly avoids `cloudFiles.inferColumnTypes`.
 
-One thing I couldn't fully close the loop on from where I was building this:
-I wasn't able to fetch a live response from the DataUSA population API to
-confirm its exact JSON field casing (`Year` vs `year`, whether `Nation` is
-present, etc.) — `pss.htm`-style access notes don't apply to it, but the
-tooling I had access to during scaffolding couldn't reach it either. Silver's
+One thing I couldn't fully verify during scaffolding: I wasn't able to fetch
+a live response from the DataUSA population API to confirm its exact JSON
+field casing (`Year` vs `year`, whether `Nation` is present, etc.). Silver's
 population parsing (`_find_col` in `pipeline/02_silver.py`) matches column
 names case-insensitively with a couple of known variants rather than assuming
-exact casing, specifically because of that gap. **First thing to verify on an
-actual run:** confirm the real field names against a live response and
-tighten that matching back down to an explicit schema once confirmed.
+exact casing, specifically because of that gap. **First thing to check on the
+actual run:** confirm the real field names and tighten that matching back
+down to an explicit schema.
 
 ## AI usage disclosure
 
-I used Claude to draft the full scaffold — ingestion scripts, the Bronze/
-Silver/Gold pipeline (SQL primary, PySpark alternate, and the verification
-tables), the Asset Bundle config, and this document. Specific things I want
-to be upfront about, since I want to be able to defend every line of this in
-the interview:
-
-- The BLS index-page parsing strategy (HEAD-per-file for authoritative
-  metadata instead of regex-scraping size/date out of HTML) was a deliberate
-  redesign after the first draft's row-regex approach turned out to be
-  fragile against markup I couldn't fully verify — I want to be able to
-  explain *why* it changed, not just that it did.
-- I have **not yet run this against a live Databricks workspace** — I built
-  and unit-tested the pure-Python logic (`tests/`, 18 passing tests covering
-  the index-link filtering, the manifest diff logic, and the population API
-  response validation) but the Spark-dependent pieces (the pipeline itself,
-  the manifest Delta table, the actual Gold answers) still need a real run
-  before I can point to output and say "this is correct," not just "this is
-  intended to be correct." That's next, before I submit.
-- <!-- Beth: personalize this paragraph honestly once you've done that run,
-  and swap in whatever's true for your own process — where you changed
-  logic, what you had to debug yourself, anything you'd explain differently
-  than this document does. -->
+Coming Soon!!

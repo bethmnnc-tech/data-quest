@@ -1,14 +1,3 @@
-# Databricks Asset Bundle (bonus: "deploy with DABs instead of clicking through the UI").
-#
-# Usage:
-#   databricks bundle deploy -t dev
-#   databricks bundle run -t dev bls_ingestion_job     # lands raw data
-#   databricks bundle run -t dev rearc_pipeline         # runs the Declarative Pipeline
-#
-# Before deploying: fill in RDQ_CONTACT_NAME / RDQ_CONTACT_EMAIL for the BLS
-# User-Agent (see ingestion/common.py), and set `host` for your workspace
-# below or via `databricks configure`.
-
 bundle:
   name: rearc-data-quest-databricks
 
@@ -36,14 +25,14 @@ variables:
     default: bls_gov
   contact_email:
     description: Your real contact email, sent in the BLS User-Agent header per bls.gov/bls/pss.htm.
-    default: your.email@example.com
+    default: bethmnnc@gmail.com
   contact_name:
     description: Your name, sent in the BLS User-Agent header.
-    default: Your Name
+    default: BethR
 
 targets:
   dev:
     mode: development
     default: true
     workspace:
-      host: https://<your-workspace-host>.cloud.databricks.com
+      host: https://dbc-85734dd2-4cc4.cloud.databricks.com
